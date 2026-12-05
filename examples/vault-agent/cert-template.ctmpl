@@ -1,0 +1,5 @@
+{{/* Template do Consul Template: Renderiza o Certificado X.509 e a cadeia de CA */}}
+{{ with secret "pki_external/role/demo-web/cached?identifiers=app.seu-dominio.com&min_validity_duration=1h" }}
+{{ .Data.certificate }}
+{{ range .Data.ca_chain }}{{ . }}
+{{ end }}{{ end }}

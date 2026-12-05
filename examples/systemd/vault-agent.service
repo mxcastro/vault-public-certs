@@ -1,0 +1,17 @@
+[Unit]
+Description=Vault Agent (Gestão e Renovação Automatizada de Certificados TLS)
+Documentation=https://developer.hashicorp.com/vault/docs/agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=root
+Group=root
+ExecStart=/usr/bin/vault agent -config=/etc/vault.d/vault-agent.hcl
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

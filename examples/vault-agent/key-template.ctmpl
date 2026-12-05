@@ -1,0 +1,4 @@
+{{/* Template do Consul Template: Renderiza a Chave Privada correspondente */}}
+{{ with secret "pki_external/role/demo-web/cached?identifiers=app.seu-dominio.com&min_validity_duration=1h" }}
+{{ .Data.private_key }}
+{{ end }}

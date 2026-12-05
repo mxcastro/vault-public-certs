@@ -1,0 +1,183 @@
+#!/bin/bash
+set -euo pipefail
+
+# Create temporary swap space to prevent OOM during package installation (standard for t3.micro)
+if [ ! -f /swapfile ]; then
+  dd if=/dev/zero of=/swapfile bs=1M count=1024
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+fi
+
+# 1. Packages
+dnf install -y yum-utils shadow-utils
+yum-config-manager --add-repo https://rpm.releases.hashicorp.com/AmazonLinux/hashicorp.repo
+dnf install -y --releasever=latest vault nginx-1:1.30.7 nginx-core-1:1.30.7 jq openssl
+
+# 2. Directories & Bootstrap cert
+mkdir -p /etc/vault.d /etc/ssl/demo /var/www/html
+chmod 700 /etc/ssl/demo
+chown -R nginx:nginx /etc/ssl/demo
+
+openssl req -x509 -nodes -days 1 -newkey rsa:2048 \
+  -keyout /etc/ssl/demo/privkey.pem \
+  -out /etc/ssl/demo/cert.pem \
+  -subj "/CN=${direct_fqdn}/O=Bootstrap" \
+  -addext "subjectAltName=DNS:${direct_fqdn}"
+chmod 600 /etc/ssl/demo/privkey.pem
+chmod 644 /etc/ssl/demo/cert.pem
+
+# 3. Web Dashboard
+cat <<'EOF' > /var/www/html/index.html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Laboratório: Gestão de Certificados TLS | Vault PKI</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--border:#30363d;--text:#c9d1d9;--bright:#f0f6fc;--accent:#58a6ff;--tag:#21262d;}
+*{box-sizing:border-box;margin:0;padding:0;}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.5;padding:1.5rem 1rem;}
+.container{max-width:920px;margin:0 auto;}
+header{text-align:center;margin-bottom:1.5rem;padding-bottom:1rem;border-bottom:1px solid var(--border);}
+.badge{display:inline-block;background:var(--tag);border:1px solid #238636;color:#3fb950;padding:0.25rem 0.75rem;border-radius:999px;font-size:0.8rem;font-weight:600;margin-bottom:0.75rem;}
+h1{color:var(--bright);font-size:1.8rem;margin-bottom:0.3rem;}
+.card{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:1.2rem;margin-bottom:1.2rem;}
+.card h2{font-size:1.05rem;color:var(--bright);margin-bottom:0.8rem;}
+table{width:100%;border-collapse:collapse;font-size:0.85rem;}
+th,td{padding:0.5rem 0.7rem;text-align:left;border-bottom:1px solid var(--border);}
+th{background:var(--tag);color:var(--bright);font-size:0.75rem;}
+.font-mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--accent);}
+.tag-valid{background:rgba(35,134,54,0.2);border:1px solid #238636;color:#3fb950;padding:0.15rem 0.4rem;border-radius:4px;font-size:0.75rem;font-weight:600;}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem;margin-bottom:1.2rem;}
+ul{list-style:none;}li{display:flex;justify-content:space-between;padding:0.3rem 0;border-bottom:1px solid rgba(48,54,61,0.5);font-size:0.85rem;}
+footer{text-align:center;color:#8b949e;font-size:0.8rem;margin-top:1.5rem;}
+</style>
+</head>
+<body>
+<div class="container">
+<header>
+<div class="badge">● LABORATÓRIO: HOST DIRETO (VAULT AGENT + NGINX)</div>
+<h1>Gestão de Certificados Públicos ACME</h1>
+<p style="color:#8b949e;">HashiCorp Vault Enterprise + Let's Encrypt (DNS-01) na AWS</p>
+</header>
+
+<div class="grid">
+<div class="card">
+<h2>🛡️ Arquitetura & Terminação</h2>
+<ul>
+<li><span style="color:#8b949e">Acesso:</span><span class="font-mono">EC2 Direto</span></li>
+<li><span style="color:#8b949e">TLS:</span><span class="font-mono">NGINX (Porta 443)</span></li>
+<li><span style="color:#8b949e">Agente:</span><span class="font-mono">Vault Agent (IAM Auth)</span></li>
+<li><span style="color:#8b949e">Certificados:</span><span class="font-mono">/etc/ssl/demo/*.pem</span></li>
+</ul>
+</div>
+<div class="card">
+<h2>🔄 Governança ACME</h2>
+<ul>
+<li><span style="color:#8b949e">Domínio:</span><span class="font-mono">${direct_fqdn}</span></li>
+<li><span style="color:#8b949e">Emissor:</span><span class="font-mono">Let's Encrypt</span></li>
+<li><span style="color:#8b949e">Desafio:</span><span class="font-mono">DNS-01 (Route 53)</span></li>
+<li><span style="color:#8b949e">Renovação:</span><span class="font-mono">Automática via Agent</span></li>
+</ul>
+</div>
+</div>
+
+<footer><p>Demonstração Técnica HashiCorp Vault Enterprise</p></footer>
+</div>
+
+</body>
+</html>
+EOF
+
+# 5. NGINX config
+cat <<EOF > /etc/nginx/conf.d/demo.conf
+server {
+    listen 80;
+    server_name ${direct_fqdn};
+    return 301 https://\$host\$request_uri;
+}
+server {
+    listen 443 ssl http2;
+    server_name ${direct_fqdn};
+    ssl_certificate     /etc/ssl/demo/cert.pem;
+    ssl_certificate_key /etc/ssl/demo/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers on;
+    root /var/www/html;
+    index index.html;
+    location / { try_files \$uri \$uri/ =404; }
+    location /healthz { access_log off; return 200 "healthy\n"; }
+}
+EOF
+sed -i 's/listen       80 default_server;/listen 8080 default_server;/g' /etc/nginx/nginx.conf 2>/dev/null || true
+systemctl enable --now nginx
+
+# 6. Vault Agent Config
+cat <<'EOF' > /etc/vault.d/cert-template.ctmpl
+{{ with secret "${pki_mount_path}/role/${vault_role_name}/cached?identifiers=${direct_fqdn}&min_validity_duration=1h" }}
+{{ .Data.certificate }}
+{{ range .Data.ca_chain }}{{ . }}
+{{ end }}{{ end }}
+EOF
+
+cat <<'EOF' > /etc/vault.d/key-template.ctmpl
+{{ with secret "${pki_mount_path}/role/${vault_role_name}/cached?identifiers=${direct_fqdn}&min_validity_duration=1h" }}
+{{ .Data.private_key }}
+{{ end }}
+EOF
+
+cat <<EOF > /etc/vault.d/vault-agent.hcl
+pid_file = "/var/run/vault-agent.pid"
+vault {
+  address = "${vault_addr}"
+  namespace = "${vault_namespace}"
+}
+auto_auth {
+  method "aws" {
+    mount_path = "auth/aws"
+    config = {
+      type = "iam"
+      role = "${vault_auth_role}"
+    }
+  }
+  sink "file" {
+    config = {
+      path = "/etc/vault.d/.vault-token"
+      mode = 0640
+    }
+  }
+}
+template_config {
+  static_secret_render_interval = "15s"
+}
+template {
+  source      = "/etc/vault.d/cert-template.ctmpl"
+  destination = "/etc/ssl/demo/cert.pem"
+  perms       = 0644
+  command     = "systemctl reload nginx"
+}
+template {
+  source      = "/etc/vault.d/key-template.ctmpl"
+  destination = "/etc/ssl/demo/privkey.pem"
+  perms       = 0600
+  command     = "systemctl reload nginx"
+}
+EOF
+
+cat <<'EOF' > /etc/systemd/system/vault-agent.service
+[Unit]
+Description=HashiCorp Vault Agent
+Requires=network-online.target
+After=network-online.target
+[Service]
+User=root
+ExecStart=/usr/bin/vault agent -config=/etc/vault.d/vault-agent.hcl
+Restart=always
+RestartSec=10
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now vault-agent.service || true
